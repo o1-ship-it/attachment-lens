@@ -82,20 +82,40 @@ def ai_explain(report, key, model, fetch=request_json):
     if not key.strip() or not model.strip():
         raise ValueError("需要 DeepSeek 密钥和模型名。")
     body = {"model": model.strip(), "messages": [
-        {"role": "system", "content": "你是防守方初检助手。用中文解释静态证据、局限和人工复核建议。避免给出恶意概率、家族定性或运行附件的建议。"},
+        {"role": "system", "content": "你是防守方初检助手。请用简短中文直接给出三项：静态证据、检查局限、人工复核建议。避免给出恶意概率、家族定性或运行附件的建议。"},
         {"role": "user", "content": json.dumps(ai_input(report), ensure_ascii=False)}],
-        "max_tokens": 1200}
+        "thinking": {"type": "disabled"}, "max_tokens": 2048}
     response = fetch("https://api.deepseek.com/chat/completions",
                      {"Authorization": "Bearer " + key.strip(), "Content-Type": "application/json"}, body)
     if response["status"] != "成功":
         return {"status": response["status"]}
     try:
-        content = response["result"]["choices"][0]["message"].get("content")
+        choice = response["result"]["choices"][0]
+        reason = choice.get("finish_reason")
+        message = choice["message"]
+        content = message.get("content")
     except (KeyError, IndexError, AttributeError, TypeError):
         return {"status": "模型返回格式异常"}
-    if not isinstance(content, str) or not content.strip():
-        return {"status": "模型未返回解释"}
-    return {"status": "成功", "model": model, "explanation": content[:6000]}
+    result = {"model": model, "finish_reason": reason}
+    if reason == "content_filter":
+        return {**result, "status": "DeepSeek 内容过滤已终止生成"}
+    if reason == "insufficient_system_resource":
+        return {**result, "status": "DeepSeek 服务资源不足，请稍后重试"}
+    if content is not None and not isinstance(content, str):
+        return {**result, "status": "模型返回的正文格式异常"}
+    if content and content.strip():
+        text = content.strip()
+        if reason == "length":
+            return {**result, "status": "正文被截断",
+                    "explanation": text + "\n（DeepSeek 已达到生成上限，以上为部分回答。）"}
+        return {**result, "status": "成功", "explanation": text}
+    if reason == "length":
+        status = "DeepSeek 达到生成上限，尚未输出正文"
+    elif message.get("reasoning_content"):
+        status = "DeepSeek 只返回了推理过程，最终正文为空"
+    else:
+        status = "DeepSeek 返回空正文"
+    return {**result, "status": f"{status}（结束原因：{reason or '未提供'}）"}
 
 
 def update_scope(report):
