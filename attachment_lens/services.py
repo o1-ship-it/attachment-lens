@@ -22,7 +22,11 @@ def request_json(url, headers, body=None):
     except HTTPError as exc:
         messages = {401: "密钥无效", 403: "权限不足", 404: "没有记录", 429: "查询限流"}
         return {"status": messages.get(exc.code, f"HTTP {exc.code}")}
-    except (URLError, OSError, ValueError):
+    except TimeoutError:
+        return {"status": "连接超时"}
+    except URLError as exc:
+        return {"status": "连接超时" if isinstance(exc.reason, TimeoutError) else "网络连接失败"}
+    except (OSError, ValueError):
         return {"status": "连接失败或响应格式异常"}
 
 

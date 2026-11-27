@@ -19,13 +19,17 @@ def header_fixture():
     return bytes(data)
 
 
-def demo_report(progress=None):
+def demo_bytes():
     output = io.BytesIO()
     with zipfile.ZipFile(output, "w") as archive:
         for name, content in [("报销明细.pdf.exe", header_fixture()),
                               ("说明.txt", "术语表：encrypt 表示加密，decrypt 表示解密。此文档用于演示规则命中。".encode())]:
             archive.writestr(zipfile.ZipInfo(name, (2026, 1, 1, 0, 0, 0)), content)
+    return output.getvalue()
+
+
+def demo_report(progress=None):
     with tempfile.TemporaryDirectory() as scratch:
         path = Path(scratch) / "演示附件.zip"
-        path.write_bytes(output.getvalue())
+        path.write_bytes(demo_bytes())
         return inspect_file(path, progress=progress)

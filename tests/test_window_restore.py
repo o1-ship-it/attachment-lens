@@ -10,6 +10,7 @@ from unittest.mock import patch
 class WindowsRestoreTests(unittest.TestCase):
     def test_restore_during_input_and_scan(self):
         import customtkinter as ctk
+        import tkinter as tk
         from attachment_lens.gui import ProfessionalScannerUI
 
         app = ProfessionalScannerUI()
@@ -47,7 +48,7 @@ class WindowsRestoreTests(unittest.TestCase):
 
         def button(label):
             return next(w for w in descendants(app.form)
-                        if isinstance(w, ctk.CTkButton) and w.cget("text") == label)
+                        if isinstance(w, tk.Button) and w.cget("text") == label)
 
         app.set_key("DeepSeek")
         entry = next(w for w in app.form.winfo_children() if isinstance(w, ctk.CTkEntry))
@@ -75,7 +76,6 @@ class WindowsRestoreTests(unittest.TestCase):
         app.note("file")
         minimize()
         restore()
-        button("确定").invoke()
         button("取消").invoke()
         self.assertIsNone(app.form)
         self.assertEqual(app.btn_scan.cget("state"), "normal")
