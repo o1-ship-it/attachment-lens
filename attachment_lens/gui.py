@@ -6,9 +6,7 @@ import threading
 import time
 from copy import deepcopy
 from pathlib import Path
-from tkinter import filedialog, messagebox, simpledialog, ttk
-import tkinter as tk
-from tkinter.scrolledtext import ScrolledText
+from tkinter import filedialog, messagebox, ttk
 
 import customtkinter as ctk
 
@@ -37,6 +35,7 @@ class ProfessionalScannerUI(ctk.CTk):
         self.events = queue.Queue()
         self.service_keys = {"VirusTotal": os.getenv("VT_API_KEY", ""), "DeepSeek": os.getenv("DEEPSEEK_API_KEY", "")}
         self.busy = False
+        self.form = None
         # ---- 侧边栏 ----
         self.sidebar = ctk.CTkFrame(self, width=200, corner_radius=0)
         self.sidebar.grid(row=0, column=0, sticky="nsew")
@@ -127,6 +126,7 @@ class ProfessionalScannerUI(ctk.CTk):
             button.pack(side="left", padx=(0, 6))
             self.actions.append(button)
         self.controls()
+        self.bind("<Escape>", lambda event: self.close_form())
         self.after(60, self.poll)
 
     def print_ascii_title(self):
@@ -150,20 +150,66 @@ class ProfessionalScannerUI(ctk.CTk):
         self.progress_bar.configure(progress_color=color)
 
     def controls(self):
-        ready = self.report is not None and not self.busy
+        available = not self.busy and self.form is None
+        ready = self.report is not None and available
         for button in [self.btn_scan, self.btn_demo, self.mode, self.btn_restore,
                        self.btn_settings_vt, self.btn_settings_ai]:
-            button.configure(state="disabled" if self.busy else "normal")
+            button.configure(state="normal" if available else "disabled")
         for button in [*self.actions, self.btn_add_trust, self.btn_export, self.btn_reload_signers]:
             button.configure(state="normal" if ready else "disabled")
         self.btn_quarantine.configure(state="normal" if ready and self.path else "disabled")
 
+    def open_form(self, title):
+        self.close_form()
+        self.form = ctk.CTkFrame(self.main_frame)
+        self.form.pack(before=self.tabs, fill="x", pady=(0, 6))
+        ctk.CTkLabel(self.form, text=title).pack(anchor="w", padx=12, pady=(6, 2))
+        self.controls()
+        return self.form
+
+    def close_form(self):
+        if self.form is not None:
+            self.form.destroy()
+            self.form = None
+            self.controls()
+            self.focus_set()
+
+    def form_actions(self, label, submit):
+        bar = ctk.CTkFrame(self.form, fg_color="transparent")
+        bar.pack(fill="x", padx=12, pady=6)
+        ctk.CTkButton(bar, text=label, command=submit).pack(side="left")
+        ctk.CTkButton(bar, text="取消", width=70, command=self.close_form).pack(side="left", padx=8)
+
+    def ask_text(self, title, label, accept, *, secret=False, initial=""):
+        pane = self.open_form(title)
+        entry = ctk.CTkEntry(pane, show="*" if secret else "")
+        entry.pack(fill="x", padx=12)
+        entry.insert(0, initial)
+
+        def submit(event=None):
+            value = entry.get()
+            entry.delete(0, "end")
+            self.close_form()
+            accept(value)
+            return "break"
+
+        self.form_actions(label, submit)
+        entry.bind("<Return>", submit)
+        entry.focus_set()
+
     def set_key(self, provider):
-        key = simpledialog.askstring("设置 " + provider, "输入本次会话的 API Key，留空可清除。",
-                                     show="*", parent=self)
-        if key is not None:
-            self.service_keys[provider] = key.strip()
-            self.log(provider + (" 密钥已设置" if key.strip() else " 密钥已清除"))
+        def save(value):
+            self.service_keys[provider] = value.strip()
+            self.log(provider + (" 密钥已设置" if value.strip() else " 密钥已清除"))
+        self.ask_text(provider + " API Key（本次会话有效，留空可清除）", "保存", save, secret=True)
+
+    def with_key(self, provider, action):
+        key = self.service_keys[provider]
+        if key:
+            action(key)
+        else:
+            self.ask_text(provider + " API Key（仅本次使用）", "继续",
+                          lambda value: action(value.strip()) if value.strip() else None, secret=True)
 
     def choose(self):
         path = filedialog.askopenfilename(title="选择要分析的文件", parent=self)
@@ -174,14 +220,14 @@ class ProfessionalScannerUI(ctk.CTk):
         ai_key = self.service_keys["DeepSeek"] if cloud else ""
         if cloud:
             if not (vt_key or ai_key):
-                messagebox.showinfo("联合分析", "请先设置至少一个服务的密钥，或选择本地扫描。")
+                messagebox.showinfo("联合分析", "请先设置至少一个服务的密钥，或选择本地扫描。", parent=self)
                 return
             disclosure = []
             if vt_key:
                 disclosure.append("VirusTotal 将收到所选文件的 SHA-256。")
             if ai_key:
                 disclosure.append("DeepSeek 将收到类型、熵、命中规则、导入 API 与已有引擎统计。")
-            if not messagebox.askyesno("运行联合分析", "\n".join(disclosure) + "\n继续此次扫描？"):
+            if not messagebox.askyesno("运行联合分析", "\n".join(disclosure) + "\n继续此次扫描？", parent=self):
                 return
         self.path = Path(path)
 
@@ -276,106 +322,99 @@ class ProfessionalScannerUI(ctk.CTk):
             self.log("AI 研判 · " + report["ai"].get("explanation", report["ai"]["status"]))
 
 
-    def item_index(self):
+    def choose_item(self, accept):
         items = [self.report["file"], *self.report["members"]]
         if len(items) == 1:
-            return 0
-        picker = tk.Toplevel(self)
-        picker.title("选择要处理的文件")
-        picker.transient(self)
-        picker.grab_set()
+            accept(0)
+            return
+        picker = self.open_form("选择要处理的文件")
         choices = ["输入文件　" + items[0]["name"]] + [
             f'包内 #{item["entry"]}　{item["name"]}' for item in items[1:]]
         combo = ttk.Combobox(picker, values=choices, state="readonly", width=65)
         combo.current(0)
-        combo.pack(padx=12, pady=12)
-        selected = None
+        combo.pack(fill="x", padx=12)
 
         def select():
-            nonlocal selected
             selected = combo.current()
-            picker.destroy()
+            self.close_form()
+            accept(selected)
 
-        ttk.Button(picker, text="确定", command=select).pack(pady=(0, 12))
-        self.wait_window(picker)
-        return selected
+        self.form_actions("确定", select)
 
     def vt(self):
-        index = self.item_index()
-        if index is None:
-            return
+        self.choose_item(self.lookup_item)
+
+    def lookup_item(self, index):
         report = deepcopy(self.report)
         item = [report["file"], *report["members"]][index]
         if not item.get("sha256"):
-            messagebox.showinfo("未取得指纹", "该条目未能读取。")
+            messagebox.showinfo("未取得指纹", "该条目未能读取。", parent=self)
             return
-        if not messagebox.askyesno("VirusTotal 查询", "仅发送此项 SHA-256，查询已有检测和沙箱记录。\n" + item["sha256"]):
+        if not messagebox.askyesno("VirusTotal 查询", "仅发送此项 SHA-256，查询已有检测和沙箱记录。\n" + item["sha256"], parent=self):
             return
-        key = self.service_keys["VirusTotal"] or simpledialog.askstring("VirusTotal", "API Key（仅本次使用）", show="*")
-        if key:
+        def start(key):
             def lookup():
                 item["virustotal"] = vt_lookup(item["sha256"], key)
                 return update_scope(report)
             self.run(lookup, keep=True, label="查询 VirusTotal")
+        self.with_key("VirusTotal", start)
 
     def ai(self):
         report = deepcopy(self.report)
-        preview = tk.Toplevel(self)
-        preview.title("查看将发送给 DeepSeek 的摘要")
-        preview.transient(self)
-        preview.grab_set()
-        box = ScrolledText(preview, width=65, height=17, wrap="word")
-        box.pack(fill="both", expand=True)
+        preview = self.open_form("将发送给 DeepSeek 的摘要")
+        box = ctk.CTkTextbox(preview, height=140, wrap="word")
+        box.pack(fill="x", padx=12)
         self.show(box, json.dumps(ai_input(report), ensure_ascii=False, indent=2))
 
+        def start(key):
+            def explain():
+                report["ai"] = ai_explain(report, key, os.getenv("DEEPSEEK_MODEL", "deepseek-flash"))
+                return update_scope(report)
+            self.run(explain, keep=True, label="DeepSeek 辅助分析")
+
         def send():
-            preview.destroy()
-            key = self.service_keys["DeepSeek"] or simpledialog.askstring("DeepSeek", "API Key（仅本次使用）", show="*")
-            if key:
-                def explain():
-                    report["ai"] = ai_explain(report, key, os.getenv("DEEPSEEK_MODEL", "deepseek-flash"))
-                    return update_scope(report)
-                self.run(explain, keep=True, label="DeepSeek 辅助分析")
-        ttk.Button(preview, text="发送以上摘要并解读", command=send).pack(pady=6)
+            self.close_form()
+            self.with_key("DeepSeek", start)
+        self.form_actions("发送以上摘要并解读", send)
 
     def note(self, kind):
-        index = self.item_index()
-        if index is None:
-            return
+        self.choose_item(lambda index: self.edit_note(kind, index))
+
+    def edit_note(self, kind, index):
         item = [self.report["file"], *self.report["members"]][index]
         fp = item.get("sha256") if kind == "file" else item.get("publisher", {}).get("cert_sha256")
         if not fp:
-            messagebox.showinfo("无法添加记录", "需要可读取的文件指纹或已验证的签名证书。")
+            messagebox.showinfo("无法添加记录", "需要可读取的文件指纹或已验证的签名证书。", parent=self)
             return
-        note = simpledialog.askstring("本机复核记录", "输入备注，清空可移除。记录只适用于此指纹。\n" + fp,
-                                      initialvalue=item.get("review_notes", {}).get(kind, ""))
-        if note is not None:
+        def save(note):
             def write():
                 save_note(kind, fp, note)
                 return refresh_notes(deepcopy(self.report))
             self.run(write, keep=True)
+        self.ask_text("复核备注，清空可移除 · " + fp, "保存", save,
+                      initial=item.get("review_notes", {}).get(kind, ""))
 
     def isolate(self):
-        if not messagebox.askyesno("确认隔离", "移动此文件到同目录下独立的隔离文件夹？\n" + str(self.path)):
+        if not messagebox.askyesno("确认隔离", "移动此文件到同目录下独立的隔离文件夹？\n" + str(self.path), parent=self):
             return
         try:
             self.receipt = quarantine(self.path, self.report["file"]["sha256"])
             self.path = None
             self.controls()
-            messagebox.showinfo("已隔离", "恢复时请选择此记录：\n" + str(self.receipt))
+            messagebox.showinfo("已隔离", "恢复时请选择此记录：\n" + str(self.receipt), parent=self)
         except (OSError, ValueError) as exc:
-            messagebox.showerror("隔离未完成", str(exc))
+            messagebox.showerror("隔离未完成", str(exc), parent=self)
 
     def recover(self):
-        path = filedialog.askopenfilename(title="选择隔离记录 restore.json",
+        path = filedialog.askopenfilename(parent=self, title="选择隔离记录 restore.json",
                                           initialdir=self.receipt.parent if self.receipt else None,
                                           filetypes=[("隔离记录", "restore.json")])
-        if path and messagebox.askyesno("确认恢复", "将隔离文件移回原目录，保留原文件名？"):
+        if path and messagebox.askyesno("确认恢复", "将隔离文件移回原目录，保留原文件名？", parent=self):
             try:
                 target = restore(path)
-                messagebox.showinfo("已恢复", str(target))
+                messagebox.showinfo("已恢复", str(target), parent=self)
             except (OSError, ValueError) as exc:
-                messagebox.showerror("恢复未完成", str(exc))
+                messagebox.showerror("恢复未完成", str(exc), parent=self)
 
 
     def copy(self):
@@ -385,7 +424,7 @@ class ProfessionalScannerUI(ctk.CTk):
 
     def save(self, kind):
         extension = "json" if kind == "json" else "txt"
-        dest = filedialog.asksaveasfilename(defaultextension="." + extension,
+        dest = filedialog.asksaveasfilename(parent=self, defaultextension="." + extension,
                                             initialfile=f"attachment-{kind}.{extension}",
                                             filetypes=[(extension.upper(), "*." + extension)])
         if dest:
@@ -394,7 +433,7 @@ class ProfessionalScannerUI(ctk.CTk):
                 Path(dest).write_text(text, encoding="utf-8")
                 self.log("报告已导出")
             except OSError as exc:
-                messagebox.showerror("导出失败", str(exc))
+                messagebox.showerror("导出失败", str(exc), parent=self)
 
 
 def launch():
